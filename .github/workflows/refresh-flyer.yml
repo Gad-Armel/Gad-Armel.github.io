@@ -1,0 +1,97 @@
+name: Refresh portfolio flyer PDF
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'flyer/**'
+      - 'Armel.A_BI_Portfolio.pdf'
+      - '.github/workflows/refresh-flyer.yml'
+  workflow_dispatch:
+  schedule:
+    - cron: '17 * * * *'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: refresh-portfolio-flyer
+  cancel-in-progress: false
+
+jobs:
+  build-pdf:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out flyer site
+        uses: actions/checkout@v4
+
+      - name: Check out latest beauty demo
+        uses: actions/checkout@v4
+        with:
+          repository: Gad-Armel/Aurelis-Beauty-Dashboard-Live
+          ref: main
+          path: beauty-demo
+          token: ${{ secrets.BEAUTY_REPO_READ_TOKEN || github.token }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+
+      - name: Install Playwright
+        run: |
+          pip install playwright
+          playwright install --with-deps chromium
+
+      - name: Build printable flyer PDF
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from datetime import datetime, timezone
+          import subprocess
+          import re
+
+          source = Path('flyer/index.html').read_text(encoding='utf-8')
+          commit_date = subprocess.check_output(
+              ['git', '-C', 'beauty-demo', 'log', '-1', '--format=%cI'],
+              text=True
+          ).strip()
+          date = datetime.fromisoformat(commit_date.replace('Z', '+00:00')).astimezone(timezone.utc).strftime('%b %d, %Y')
+
+          source = source.replace(
+              'Project details stay linked to the latest published demo.',
+              f'Demo version published {date} · content reflects the latest repository update.'
+          )
+          source = re.sub(r'<script>.*?</script>', '', source, flags=re.S)
+          source = source.replace('href="/style.css"', 'href="style.css"')
+          Path('flyer-print.html').write_text(source, encoding='utf-8')
+          PY
+
+          python - <<'PY'
+          from pathlib import Path
+          from playwright.sync_api import sync_playwright
+
+          with sync_playwright() as p:
+              browser = p.chromium.launch()
+              page = browser.new_page()
+              page.goto(Path('flyer-print.html').resolve().as_uri())
+              page.pdf(
+                  path='Armel.A_BI_Portfolio.pdf',
+                  format='A4',
+                  print_background=True,
+                  margin={'top': '12mm', 'right': '12mm', 'bottom': '12mm', 'left': '12mm'}
+              )
+              browser.close()
+          PY
+
+      - name: Commit refreshed PDF
+        run: |
+          if git diff --quiet -- Armel.A_BI_Portfolio.pdf; then
+            echo "PDF is already current"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Armel.A_BI_Portfolio.pdf
+          git commit -m "Refresh portfolio flyer PDF"
+          git push
